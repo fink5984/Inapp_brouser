@@ -22,7 +22,11 @@ public class MainActivity extends Activity {
     private WebView web;
     private int token = 0;
     private boolean completed;
-    private static String url(int i) { return "https://localhost:" + (8443+i) + "/"; }
+    private LocalTlsServer[] servers;
+    private final Button[] buttons = new Button[4];
+    private boolean destroyed;
+    private String serverStatus = "Starting embedded lab servers...";
+    private String url(int i) { return "https://localhost:" + servers[i].port() + "/"; }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -32,7 +36,7 @@ public class MainActivity extends Activity {
         layout.setPadding(24,48,24,32);
         scroll.addView(layout);
         TextView intro = new TextView(this);
-        intro.setText("TLS Lab 1.5\nLocal laboratory only. Use an unmanaged test phone and the matching lab server. No public websites or login.");
+        intro.setText("TLS Lab 1.6\nPhone-only local lab. Use on an unmanaged test phone. No computer, USB, or public websites. Wait for Ready, then run the four tests.");
         intro.setTextSize(18);
         layout.addView(intro);
         for (int i=0;i<names.length;i++) {
@@ -40,6 +44,8 @@ public class MainActivity extends Activity {
             Button b=new Button(this);
             b.setText(names[i]);
             b.setAllCaps(false);
+            buttons[i]=b;
+            b.setEnabled(false);
             b.setOnClickListener(v -> runTest(test));
             layout.addView(b);
         }
@@ -58,12 +64,43 @@ public class MainActivity extends Activity {
         layout.addView(copy);
         setContentView(scroll);
         refresh();
+        startServers();
+    }
+
+    private void startServers() {
+        Thread thread = new Thread(() -> {
+            LocalTlsServer[] built = new LocalTlsServer[4];
+            int[] resources = {R.raw.valid_leaf, R.raw.unknown_leaf, R.raw.expired_leaf, R.raw.wrong_host_leaf};
+            try {
+                for(int i=0;i<4;i++) built[i]=new LocalTlsServer(getResources(),resources[i]);
+                handler.post(() -> {
+                    if(destroyed){closeServers(built);return;}
+                    servers=built;
+                    serverStatus="Ready - loopback only";
+                    for(Button b:buttons)b.setEnabled(true);
+                    refresh();
+                });
+            } catch(Exception e) {
+                closeServers(built);
+                handler.post(() -> {
+                    if(destroyed)return;
+                    serverStatus="Setup failed: "+e.getClass().getSimpleName()+": "+e.getMessage();
+                    refresh();
+                });
+            }
+        },"lab-init");
+        thread.setDaemon(true);
+        thread.start();
+    }
+    private static void closeServers(LocalTlsServer[] list) {
+        if(list!=null)for(LocalTlsServer s:list)if(s!=null)s.close();
     }
 
     private void refresh() {
-        StringBuilder out=new StringBuilder("TLS Lab 1.5\nAndroid API: ").append(android.os.Build.VERSION.SDK_INT).append("\n");
+        StringBuilder out=new StringBuilder("TLS Lab 1.6\nAndroid API: ").append(android.os.Build.VERSION.SDK_INT).append("\n");
         android.content.pm.PackageInfo p=WebView.getCurrentWebViewPackage();
         if(p!=null)out.append("WebView: ").append(p.versionName).append("\n");
+        out.append("Local server: ").append(serverStatus).append("\n");
         for(int i=0;i<names.length;i++)out.append(names[i]).append(": ").append(results[i]).append("\n");
         report.setText(out.toString());
     }
@@ -76,6 +113,7 @@ public class MainActivity extends Activity {
     }
 
     private void runTest(int test) {
+        if(servers==null)return;
         final int id=++token;
         completed=false;
         if(web!=null) { webHolder.removeView(web); web.stopLoading(); web.destroy(); }
@@ -120,11 +158,12 @@ public class MainActivity extends Activity {
                     finish(id,test,expected[test]<0?"PASS - authenticated page loaded":"FAIL - invalid certificate was accepted");
             }
         });
-        handler.postDelayed(() -> finish(id,test,"INCONCLUSIVE - timeout; check matching server and USB connection"),15000);
+        handler.postDelayed(() -> finish(id,test,"INCONCLUSIVE - timeout; check embedded server status"),15000);
         web.loadUrl(target);
     }
     @Override protected void onDestroy() {
-        token++; handler.removeCallbacksAndMessages(null);
+        destroyed=true; token++; handler.removeCallbacksAndMessages(null);
+        closeServers(servers);
         if(web!=null){webHolder.removeView(web);web.destroy();}
         super.onDestroy();
     }

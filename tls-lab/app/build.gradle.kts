@@ -6,8 +6,8 @@ android {
         applicationId = "com.mybrowser.tlslab"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.5-lab"
+        versionCode = 2
+        versionName = "1.6-lab"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

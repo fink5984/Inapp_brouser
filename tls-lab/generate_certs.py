@@ -36,6 +36,12 @@ run("verify","-CAfile","local-lab-ca.pem","-verify_hostname","localhost","valid.
 for name in ("unknown","expired","wrong-host"):
     p=subprocess.run(["openssl","verify","-CAfile","local-lab-ca.pem","-verify_hostname","localhost",name+".pem"],cwd=out)
     if p.returncode==0: raise RuntimeError(name+" unexpectedly verified")
+# Export only ephemeral localhost leaf keys (never CA private keys) for the embedded loopback server.
+for name in ("valid","unknown","expired","wrong-host"):
+    filename = name.replace("-", "_") + "_leaf.p12"
+    run("pkcs12","-export","-inkey",name+".key","-in",name+".pem",
+        "-out",str(raw/filename),"-name","lab-leaf","-passout","pass:local-lab-only",
+        "-keypbe","PBE-SHA1-3DES","-certpbe","PBE-SHA1-3DES","-macalg","sha1")
 # Do not distribute CA signing keys or CSRs. Only local leaf keys are needed.
 for p in out.iterdir():
     if p.name not in {n+ext for n in ("valid","unknown","expired","wrong-host") for ext in (".key",".pem")}:

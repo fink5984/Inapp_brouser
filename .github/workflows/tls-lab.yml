@@ -1,4 +1,4 @@
-name: TLS Lab 1.5
+name: TLS Lab 1.6 Phone Only
 on:
   workflow_dispatch:
   push:
@@ -24,13 +24,8 @@ jobs:
       - name: Build standalone lab
         working-directory: tls-lab
         run: gradle assembleDebug --no-daemon --stacktrace
-      - name: Bundle matching local server and APK
-        run: |
-          mkdir -p bundle
-          cp tls-lab/app/build/outputs/apk/debug/app-debug.apk bundle/tls-lab.apk
-          cp -r tls-lab/server bundle/server
       - uses: actions/upload-artifact@v4
         with:
-          name: TLS-Lab-1.5
-          path: bundle/
+          name: TLS-Lab-1.6-Phone-Only
+          path: tls-lab/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
