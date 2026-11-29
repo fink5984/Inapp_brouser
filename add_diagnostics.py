@@ -29,10 +29,15 @@ s = replace_once(s, "    private var lastBackPress = 0L", """    private var las
     private val diagnosticEvents = ArrayDeque<String>()
     private val rejectedCertificates = linkedMapOf<String, String>()
     private var latestLoad = "Not started"
+    private var latestMainHttp = "None reported"
+    private var latestMainError = "None reported"
+    private var lastCommittedHost = "(none)"
+    private var requestedPageUrl: String? = null
+    private val tlsErrorCounts = linkedMapOf<String, Int>()
 
     private fun recordDiagnostic(message: String) {
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        if (diagnosticEvents.size >= 25) diagnosticEvents.removeFirst()
+        if (diagnosticEvents.size >= 100) diagnosticEvents.removeFirst()
         diagnosticEvents.addLast("$stamp  $message")
     }
 
@@ -81,7 +86,7 @@ s = replace_once(s, "    private var lastBackPress = 0L", """    private var las
             catch (_: Exception) { "Unknown" }
         val provider = WebViewCompat.getCurrentWebViewPackage(this)?.versionName ?: "Unknown"
         return buildString {
-            appendLine("MyBrowser 1.3 - Network Diagnostics")
+            appendLine("MyBrowser 1.4 - Network Diagnostics")
             appendLine(deviceManagementReport())
             appendLine("Android API: ${android.os.Build.VERSION.SDK_INT}")
             appendLine("WebView version: $provider")
@@ -91,6 +96,14 @@ s = replace_once(s, "    private var lastBackPress = 0L", """    private var las
             appendLine("Default proxy: $proxy")
             appendLine("Current host: ${safeHost(webView.url)}")
             appendLine("Latest page: $latestLoad")
+            appendLine("Target SDK: ${applicationInfo.targetSdkVersion}")
+            appendLine("TLS verification: Android default; rejected certificates canceled")
+            appendLine("Last main-frame HTTP error: $latestMainHttp")
+            appendLine("Last main-frame network error: $latestMainError")
+            appendLine("Last visibly committed page: $lastCommittedHost")
+            appendLine("TLS error counts by host:")
+            if (tlsErrorCounts.isEmpty()) appendLine("(none)")
+            tlsErrorCounts.forEach { (host, count) -> appendLine("$host: $count") }
             appendLine()
             appendLine("Rejected TLS certificates:")
             if (rejectedCertificates.isEmpty()) appendLine("(none recorded)")
@@ -113,7 +126,7 @@ s = replace_once(s, "    private var lastBackPress = 0L", """    private var las
                 clipboard.setPrimaryClip(ClipData.newPlainText("Network diagnostics", report))
                 Toast.makeText(this, "הדוח הועתק", Toast.LENGTH_SHORT).show()
             }
-            .setNeutralButton("נקה דוח") { _, _ -> diagnosticEvents.clear(); rejectedCertificates.clear() }
+            .setNeutralButton("נקה דוח") { _, _ -> diagnosticEvents.clear(); rejectedCertificates.clear(); tlsErrorCounts.clear(); latestMainHttp = "None reported"; latestMainError = "None reported"; lastCommittedHost = "(none)" }
             .setNegativeButton("סגור", null)
             .show()
     }""")
@@ -121,6 +134,7 @@ s = replace_once(s, """                if (!binding.addressBar.hasFocus()) bindi
             }
 
             override fun onPageFinished""", """                latestLoad = "Loading"
+                requestedPageUrl = url
                 recordDiagnostic("START ${safeHost(url)}")
                 if (!binding.addressBar.hasFocus()) binding.addressBar.setText(url)
             }
@@ -130,7 +144,8 @@ s = replace_once(s, """                if (!binding.addressBar.hasFocus()) bindi
                     latestLoad = "WebView error ${error.errorCode}"
                     val label = error.description.toString()
                     val code = Regex("ERR_[A-Z0-9_]+").find(label)?.value ?: "WebView error"
-                    recordDiagnostic("ERROR ${safeHost(request.url.toString())}: ${error.errorCode} $code")
+                    latestMainError = "${safeHost(request.url.toString())}: ${error.errorCode} $code"
+                    recordDiagnostic("MAIN ERROR $latestMainError")
                 }
                 super.onReceivedError(view, request, error)
             }
@@ -138,13 +153,25 @@ s = replace_once(s, """                if (!binding.addressBar.hasFocus()) bindi
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
                 if (request.isForMainFrame) {
                     latestLoad = "HTTP error ${errorResponse.statusCode}"
-                    recordDiagnostic("HTTP ${safeHost(request.url.toString())}: ${errorResponse.statusCode}")
+                    latestMainHttp = "${safeHost(request.url.toString())}: ${errorResponse.statusCode}"
+                    recordDiagnostic("MAIN HTTP $latestMainHttp")
                 }
                 super.onReceivedHttpError(view, request, errorResponse)
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                recordDiagnostic("TLS certificate error ${safeHost(error.url)}: ${error.primaryError}")
+                val tlsHost = safeHost(error.url)
+                val tlsCount = (tlsErrorCounts[tlsHost] ?: 0) + 1
+                if (tlsHost in tlsErrorCounts || tlsErrorCounts.size < 100) tlsErrorCounts[tlsHost] = tlsCount
+                val tlsLabel = when (error.primaryError) {
+                    SslError.SSL_UNTRUSTED -> "UNTRUSTED"
+                    SslError.SSL_EXPIRED -> "EXPIRED"
+                    SslError.SSL_IDMISMATCH -> "HOSTNAME_MISMATCH"
+                    SslError.SSL_NOTYETVALID -> "NOT_YET_VALID"
+                    else -> "OTHER"
+                }
+                val scope = if (error.url == requestedPageUrl) "matches page URL (heuristic)" else "resource or other URL"
+                if (tlsCount == 1) recordDiagnostic("TLS $tlsHost: $tlsLabel ($scope)")
                 try {
                     val host = safeHost(error.url)
                     val cert = error.certificate
@@ -169,8 +196,14 @@ s = replace_once(s, """                if (!binding.addressBar.hasFocus()) bindi
                 } catch (_: Exception) {
                     recordDiagnostic("Certificate details unavailable")
                 }
-                if (safeHost(error.url) == safeHost(view.url)) latestLoad = "TLS certificate error"
+                if (error.url == requestedPageUrl) latestLoad = "TLS certificate error (page URL match)"
                 handler.cancel()
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                lastCommittedHost = safeHost(url)
+                recordDiagnostic("VISIBLE $lastCommittedHost (not proof of HTTP 200)")
+                super.onPageCommitVisible(view, url)
             }
 
             override fun onPageFinished""")
@@ -189,7 +222,7 @@ s = replace_once(s, "</menu>", """    <item android:id="@+id/action_diagnostics"
 menu.write_text(s, encoding="utf-8")
 
 s = gradle.read_text(encoding="utf-8")
-s = replace_once(s, "versionCode = 1", "versionCode = 4")
-s = replace_once(s, 'versionName = "1.0"', 'versionName = "1.3"')
+s = replace_once(s, "versionCode = 1", "versionCode = 5")
+s = replace_once(s, 'versionName = "1.0"', 'versionName = "1.4"')
 gradle.write_text(s, encoding="utf-8")
 print("Passive diagnostics applied")
