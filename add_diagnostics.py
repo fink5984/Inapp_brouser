@@ -27,6 +27,7 @@ import java.util.Date
 import java.util.Locale""")
 s = replace_once(s, "    private var lastBackPress = 0L", """    private var lastBackPress = 0L
     private val diagnosticEvents = ArrayDeque<String>()
+    private val rejectedCertificates = linkedMapOf<String, String>()
     private var latestLoad = "Not started"
 
     private fun recordDiagnostic(message: String) {
@@ -65,6 +66,9 @@ s = replace_once(s, "    private var lastBackPress = 0L", """    private var las
             appendLine("Current host: ${safeHost(webView.url)}")
             appendLine("Latest page: $latestLoad")
             appendLine()
+            appendLine("Rejected TLS certificates:")
+            if (rejectedCertificates.isEmpty()) appendLine("(none recorded)")
+            rejectedCertificates.values.forEach { appendLine(it); appendLine() }
             appendLine("Recent navigation events:")
             if (diagnosticEvents.isEmpty()) appendLine("(none yet)")
             diagnosticEvents.forEach { appendLine(it) }
@@ -83,7 +87,7 @@ s = replace_once(s, "    private var lastBackPress = 0L", """    private var las
                 clipboard.setPrimaryClip(ClipData.newPlainText("Network diagnostics", report))
                 Toast.makeText(this, "הדוח הועתק", Toast.LENGTH_SHORT).show()
             }
-            .setNeutralButton("נקה דוח") { _, _ -> diagnosticEvents.clear() }
+            .setNeutralButton("נקה דוח") { _, _ -> diagnosticEvents.clear(); rejectedCertificates.clear() }
             .setNegativeButton("סגור", null)
             .show()
     }""")
@@ -115,6 +119,30 @@ s = replace_once(s, """                if (!binding.addressBar.hasFocus()) bindi
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 recordDiagnostic("TLS certificate error ${safeHost(error.url)}: ${error.primaryError}")
+                try {
+                    val host = safeHost(error.url)
+                    val cert = error.certificate
+                    val fingerprint = if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        cert?.x509Certificate?.encoded?.let { bytes ->
+                            java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                                .joinToString(":") { "%02X".format(it.toInt() and 0xff) }
+                        } ?: "Unavailable"
+                    } else "Unavailable"
+                    val details = buildString {
+                        appendLine("Host: $host | SSL error: ${error.primaryError}")
+                        appendLine("Issuer: ${cert?.issuedBy?.dName ?: "Unknown"}")
+                        appendLine("Subject: ${cert?.issuedTo?.dName ?: "Unknown"}")
+                        appendLine("Valid from: ${cert?.validNotBeforeDate}")
+                        appendLine("Valid until: ${cert?.validNotAfterDate}")
+                        appendLine("SHA-256: $fingerprint")
+                    }
+                    if (host !in rejectedCertificates && rejectedCertificates.size >= 40) {
+                        rejectedCertificates.remove(rejectedCertificates.keys.first())
+                    }
+                    rejectedCertificates[host] = details
+                } catch (_: Exception) {
+                    recordDiagnostic("Certificate details unavailable")
+                }
                 if (safeHost(error.url) == safeHost(view.url)) latestLoad = "TLS certificate error"
                 handler.cancel()
             }
@@ -135,7 +163,7 @@ s = replace_once(s, "</menu>", """    <item android:id="@+id/action_diagnostics"
 menu.write_text(s, encoding="utf-8")
 
 s = gradle.read_text(encoding="utf-8")
-s = replace_once(s, "versionCode = 1", "versionCode = 2")
-s = replace_once(s, 'versionName = "1.0"', 'versionName = "1.1"')
+s = replace_once(s, "versionCode = 1", "versionCode = 3")
+s = replace_once(s, 'versionName = "1.0"', 'versionName = "1.2"')
 gradle.write_text(s, encoding="utf-8")
 print("Passive diagnostics applied")
