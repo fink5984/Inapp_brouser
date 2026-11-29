@@ -40,6 +40,31 @@ s = replace_once(s, "    private var lastBackPress = 0L", """    private var las
         return url?.let { Uri.parse(it).host } ?: "(no host)"
     }
 
+    private fun deviceManagementReport(): String {
+        val um = getSystemService(USER_SERVICE) as android.os.UserManager
+        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+        fun read(block: () -> Any?): String = try {
+            block()?.toString() ?: "Unavailable"
+        } catch (_: Exception) { "Unavailable" }
+        return buildString {
+            appendLine("Device management (read-only):")
+            appendLine("Android release: ${android.os.Build.VERSION.RELEASE}")
+            appendLine("Security patch: ${android.os.Build.VERSION.SECURITY_PATCH}")
+            appendLine("Current user is a managed profile: " + read {
+                if (android.os.Build.VERSION.SDK_INT >= 30) um.isManagedProfile else null
+            })
+            appendLine("Organization-owned device with managed profile: " + read {
+                if (android.os.Build.VERSION.SDK_INT >= 30) dpm.isOrganizationOwnedDeviceWithManagedProfile else null
+            })
+            appendLine("Active administrator count: " + read { dpm.activeAdmins?.size ?: 0 })
+            appendLine("Visible user restriction count: " + read {
+                val restrictions = um.userRestrictions
+                restrictions.keySet().count { restrictions.getBoolean(it, false) }
+            })
+            appendLine("These indicators do not rule out management when false or unavailable.")
+        }
+    }
+
     private fun diagnosticReport(): String {
         val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.activeNetwork
@@ -56,7 +81,8 @@ s = replace_once(s, "    private var lastBackPress = 0L", """    private var las
             catch (_: Exception) { "Unknown" }
         val provider = WebViewCompat.getCurrentWebViewPackage(this)?.versionName ?: "Unknown"
         return buildString {
-            appendLine("MyBrowser - Network Diagnostics")
+            appendLine("MyBrowser 1.3 - Network Diagnostics")
+            appendLine(deviceManagementReport())
             appendLine("Android API: ${android.os.Build.VERSION.SDK_INT}")
             appendLine("WebView version: $provider")
             appendLine("Active transport: $transport")
@@ -163,7 +189,7 @@ s = replace_once(s, "</menu>", """    <item android:id="@+id/action_diagnostics"
 menu.write_text(s, encoding="utf-8")
 
 s = gradle.read_text(encoding="utf-8")
-s = replace_once(s, "versionCode = 1", "versionCode = 3")
-s = replace_once(s, 'versionName = "1.0"', 'versionName = "1.2"')
+s = replace_once(s, "versionCode = 1", "versionCode = 4")
+s = replace_once(s, 'versionName = "1.0"', 'versionName = "1.3"')
 gradle.write_text(s, encoding="utf-8")
 print("Passive diagnostics applied")
